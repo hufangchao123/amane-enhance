@@ -1,6 +1,7 @@
 """ConfigManager 测试 - ColdSettings, HotSettings, ConfigManager"""
 
 import os
+import tempfile
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from amane.config import (
     BrowserConfig,
     ColdSettings,
     ConfigManager,
+    ConfigWriteError,
     DownloadableResource,
     HotSettings,
     MediaServerConfig,
@@ -820,3 +822,19 @@ def test_notify_url_rejects_bad_port(url: str) -> None:
     """端口不合法要在配置阶段拒绝, 否则等到推送时才炸."""
     with pytest.raises(ValidationError):
         NotifyConfig(enabled=True, url=url)
+
+
+def test_unwritable_config_dir_reports_actionable_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """数据目录不可写 (容器 uid 与目录属主不一致) 时, 报错要能直接照做."""
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(tempfile, "mkstemp", boom)
+    cold = ColdSettings(data_dir=tmp_path, log_dir=tmp_path / "logs")
+    with pytest.raises(ConfigWriteError) as ctx:
+        ConfigManager.with_cold(cold)
+    message = str(ctx.value)
+    assert "数据目录不可写" in message
+    assert "chown -R" in message
+    assert str(tmp_path) in message

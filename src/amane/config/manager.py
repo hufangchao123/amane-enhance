@@ -127,6 +127,24 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
 }
 
 
+class ConfigWriteError(RuntimeError):
+    """配置写盘失败: 数据目录不可写.
+
+    只把「能直接照做的处理办法」带给使用者: 容器里的 uid/gid、宿主上该 chown 谁、以及 compose 里怎么改.
+    """
+
+
+def _unwritable_message(path: Path) -> str:
+    uid = os.getuid() if hasattr(os, "getuid") else "?"
+    gid = os.getgid() if hasattr(os, "getgid") else "?"
+    return (
+        f"数据目录不可写: {path.parent} (进程 uid={uid} gid={gid})。"
+        f"让容器用户对该目录可写: 在宿主上执行 chown -R {uid}:{gid} <数据目录>; "
+        f'若目录属主不是 {uid}, 则在 compose 里用 user: "{uid}:{gid}" 指定, 或改成与目录属主一致的 uid/gid; '
+        "Synology/群晖等 ACL 卷还需要在控制面板给该用户读写权限。"
+    )
+
+
 class R18Config(BaseModel):
     """放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
     定时导入不在此节, 须经 Schedule API 创建 r18_import.
@@ -1225,9 +1243,11 @@ class ConfigManager:
 
     @staticmethod
     def _write_toml(path: Path, data: dict[str, dict[str, Any]]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-
-        fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".config_", suffix=".toml.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".config_", suffix=".toml.tmp")
+        except OSError as exc:
+            raise ConfigWriteError(_unwritable_message(path)) from exc
         try:
             with os.fdopen(fd, "wb") as f:
                 tomli_w.dump(data, f)
